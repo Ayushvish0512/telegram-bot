@@ -37,6 +37,7 @@ class Settings:
     bot_token: str
     webhook_secret: str
     allowed_user_ids: frozenset[int]
+    contact_chat_id: int | None
 
 
 def _require(name: str) -> str:
@@ -77,4 +78,15 @@ def load_settings() -> Settings:
         bot_token=token,
         webhook_secret=secret,
         allowed_user_ids=_allowed_ids(),
+        contact_chat_id=_contact_chat_id(),
     )
+
+
+def _contact_chat_id() -> int | None:
+    raw = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        raise ConfigError("TELEGRAM_CHAT_ID must be an integer") from None

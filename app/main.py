@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 import httpx
 from fastapi import FastAPI, Request, Response
@@ -11,7 +13,7 @@ from pydantic import ValidationError
 
 from app.config import WEBHOOK_PATH, Settings, load_settings
 from app.dedupe import UpdateDedupe
-from app.models import TelegramUpdate
+from app.models import ContactIn, TelegramUpdate
 from app.telegram import (
     TelegramClient,
     TelegramPermanentError,
@@ -147,3 +149,51 @@ async def telegram_webhook(request: Request) -> Response:
     dedupe.commit(update.update_id)
     logger.info("update %s handled", update.update_id)
     return Response(status_code=200)
+
+
+@app.post("/contact")
+async def contact_form(request: Request) -> Response:
+    settings: Settings = request.app.state.settings
+    if settings.contact_chat_id is None:
+        logger.warning("contact rejected: TELEGRAM_CHAT_ID not configured")
+        return JSONResponse({"ok": False, "error": "not configured"}, status_code=500)
+
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "invalid JSON"}, status_code=400)
+
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "invalid body"}, status_code=400)
+
+    reason = str(body.get("reason") or "").strip()[:200]
+    message = str(body.get("message") or "").strip()[:3500]
+    phone = re.sub(r"\D", "", str(body.get("phone") or "").strip()[:20])
+
+    if not message:
+        return JSONResponse({"ok": False, "error": "message is required"}, status_code=400)
+
+    if phone and not phone.isdigit():
+        return JSONResponse({"ok": False, "error": "invalid phone"}, status_code=400)
+
+    lines = [
+        "New enquiry from your website",
+        "",
+        f"Reason: {reason or 'Not specified'}",
+        f"Message: {message}",
+        f"WhatsApp: {phone or 'Not provided'}",
+        f"Received: {datetime.now(timezone.utc).isoformat()}",
+    ]
+    text = "\n".join(lines)[:4096]
+
+    try:
+        await request.app.state.telegram.send_message(settings.contact_chat_id, text)
+    except TelegramPermanentError:
+        logger.warning("contact rejected by telegram")
+        return JSONResponse({"ok": False, "error": "delivery failed"}, status_code=200)
+    except TelegramTransientError:
+        logger.warning("contact failed transiently")
+        return JSONResponse({"ok": False, "error": "upstream unavailable"}, status_code=502)
+
+    logger.info("contact handled")
+    return JSONResponse({"ok": True}, status_code=200)

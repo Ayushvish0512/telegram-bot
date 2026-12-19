@@ -25,3 +25,9 @@ class TelegramMessage(BaseModel):
 class TelegramUpdate(BaseModel):
     update_id: int
     message: TelegramMessage | None = None
+
+
+class ContactIn(BaseModel):
+    reason: str | None = None
+    message: str | None = None
+    phone: str | None = None
